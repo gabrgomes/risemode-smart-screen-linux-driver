@@ -22,7 +22,7 @@ import urllib.request
 from collections import deque
 
 import psutil
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 WIDTH, HEIGHT = 462, 1920  # the physical panel's fixed native buffer size -
                            # always portrait, regardless of ORIENTATION below
@@ -1501,28 +1501,45 @@ def _draw_text_line(img, draw, x, y_top, w, text, font, fill, align="left"):
     return line_h
 
 
-def _prep_thumb(art_path, size, colors):
-    """(image, mask) for a rounded square album-art thumbnail of the given
-    side length - a note-glyph placeholder when art_path is missing or
-    unreadable."""
-    thumb = None
-    if art_path:
-        try:
-            thumb = Image.open(art_path).convert("RGB").resize((size, size), Image.LANCZOS)
-        except (OSError, ValueError):
-            thumb = None
-    if thumb is None:
-        thumb = Image.new("RGB", (size, size),
-                          tuple(round(0.28 * c) for c in colors["value"]))
+# Video thumbnails (YouTube and the like) are wide, album covers square.
+# MPRIS doesn't say which kind of media is playing, so the art's own shape
+# decides: anything at least this wide is treated as a video and shown at
+# VIDEO_THUMB_ASPECT (center-cropped) instead of as a square.
+VIDEO_ART_MIN_ASPECT = 1.25
+VIDEO_THUMB_ASPECT = 16 / 10
+
+
+def _load_art(art_path):
+    """The art as an RGB image, or None if missing/unreadable."""
+    if not art_path:
+        return None
+    try:
+        return Image.open(art_path).convert("RGB")
+    except (OSError, ValueError):
+        return None
+
+
+def _is_video_art(art):
+    return art is not None and art.width >= art.height * VIDEO_ART_MIN_ASPECT
+
+
+def _prep_thumb(art, size, colors):
+    """(image, mask) for a rounded thumbnail of `size` (w, h), center-cropped
+    from `art` to that shape - a note-glyph placeholder when art is None."""
+    w, h = size
+    if art is not None:
+        thumb = ImageOps.fit(art, (w, h), Image.LANCZOS)
+    else:
+        thumb = Image.new("RGB", (w, h), tuple(round(0.28 * c) for c in colors["value"]))
         td = ImageDraw.Draw(thumb)
-        nf = _font(round(size * 0.55))
+        nf = _font(round(min(w, h) * 0.55))
         nb = td.textbbox((0, 0), "♫", font=nf)
-        td.text(((size - (nb[2] - nb[0])) / 2 - nb[0],
-                 (size - (nb[3] - nb[1])) / 2 - nb[1]),
+        td.text(((w - (nb[2] - nb[0])) / 2 - nb[0],
+                 (h - (nb[3] - nb[1])) / 2 - nb[1]),
                 "♫", font=nf, fill=tuple(colors["secondary"]))
-    mask = Image.new("L", (size, size), 0)
+    mask = Image.new("L", (w, h), 0)
     ImageDraw.Draw(mask).rounded_rectangle(
-        [0, 0, size - 1, size - 1], radius=round(size * 0.12), fill=255
+        [0, 0, w - 1, h - 1], radius=round(min(w, h) * 0.12), fill=255
     )
     return thumb, mask
 
@@ -1559,12 +1576,19 @@ def _draw_music_block(img, draw, box, art_path, title, artist, progress, colors,
     value = tuple(colors["value"])
     secondary = tuple(colors["secondary"])
 
-    if stacked:
-        art_size = round(w * 0.55)
-        thumb, mask = _prep_thumb(art_path, art_size, colors)
-        img.paste(thumb, (x + (w - art_size) // 2, y), mask)
+    art = _load_art(art_path)
+    video = _is_video_art(art)
 
-        cy = y + art_size + round(w * 0.05)
+    if stacked:
+        if video:  # wider than the square, so it reads as a video frame
+            art_w = round(w * 0.8)
+            art_h = round(art_w / VIDEO_THUMB_ASPECT)
+        else:
+            art_w = art_h = round(w * 0.55)
+        thumb, mask = _prep_thumb(art, (art_w, art_h), colors)
+        img.paste(thumb, (x + (w - art_w) // 2, y), mask)
+
+        cy = y + art_h + round(w * 0.05)
         line_font = _font(round(w * 0.083 * text_scale))
         cy += _draw_text_line(img, draw, x, cy, w, title, line_font, value, align="center")
         cy += round(w * 0.03)
@@ -1576,12 +1600,16 @@ def _draw_music_block(img, draw, box, art_path, title, artist, progress, colors,
         return
 
     pad = round(h * 0.08)
-    art_size = max(1, min(h - 2 * pad, round(w * 0.26)))
-    art_x, art_y = x + pad, y + pad
-    thumb, mask = _prep_thumb(art_path, art_size, colors)
+    art_h = max(1, min(h - 2 * pad, round(w * 0.26)))
+    art_w = art_h
+    if video:  # same height as a cover, wider - capped so text keeps room
+        art_w = min(round(art_h * VIDEO_THUMB_ASPECT), round(w * 0.42))
+        art_h = round(art_w / VIDEO_THUMB_ASPECT)
+    art_x, art_y = x + pad, y + (h - art_h) // 2 if video else y + pad
+    thumb, mask = _prep_thumb(art, (art_w, art_h), colors)
     img.paste(thumb, (art_x, art_y), mask)
 
-    text_x = art_x + art_size + round(h * 0.10)
+    text_x = art_x + art_w + round(h * 0.10)
     text_w = max(1, x + w - pad - text_x)
     line_font = _font(round(h * 0.19 * text_scale))
     th, _ = _line_height(draw, title, line_font)

@@ -27,6 +27,7 @@ Legend: `[x]` done · `[ ]` planned · 💡 idea / maybe
 - [x] Album art — `file://` used directly, `http(s)://` downloaded + disk-cached (`~/.cache/risemode-screen/art/`, pruned to 200 files), note-glyph placeholder when missing
 - [x] Progress bar interpolated between the 1s metadata polls
 - [x] Two layouts — a large centered thumbnail (~½ panel width) over centered title/artist above the clock in vertical; a small-thumbnail full-width strip along the bottom in horizontal (stat columns center in the space above it)
+- [x] Videos (wide art, e.g. YouTube) get a 16:10 thumbnail instead of a square one
 - [x] Title and artist share one font size, distinguished by colour
 - [x] `install.sh` prompts for `playerctl`; README section
 

@@ -178,6 +178,35 @@ def get_positions(config, orientation):
     return out
 
 
+# Black margins around the image, in px, per orientation and per side as the
+# panel is seen (so "top" is the top of the upright preview, whichever way the
+# panel is mounted). The content is laid out in the smaller area left inside
+# them rather than drawn full-size and cropped, so nothing ends up hidden
+# under the margin. MIN_CONTENT_PX keeps at least that much of each axis.
+MARGIN_SIDES = ("top", "bottom", "left", "right")
+MARGIN_LABELS = {"top": "Top", "bottom": "Bottom", "left": "Left", "right": "Right"}
+MIN_CONTENT_PX = 100
+
+
+def get_margins(config, orientation):
+    """{side: px} for `orientation` - missing/invalid values are 0, and each
+    axis is clamped so the content area keeps at least MIN_CONTENT_PX."""
+    saved = (config.get("margins") or {}).get(orientation) or {}
+    out = {}
+    for side in MARGIN_SIDES:
+        value = saved.get(side, 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            value = 0
+        out[side] = max(0, round(value))
+    canvas_w, canvas_h = CANVAS_SIZES[orientation]
+    for a, b, total in (("left", "right", canvas_w), ("top", "bottom", canvas_h)):
+        room = total - MIN_CONTENT_PX
+        if out[a] + out[b] > room:
+            out[a] = min(out[a], room)
+            out[b] = room - out[a]
+    return out
+
+
 # Panel backlight brightness, in percent - sent to the panel by the driver as
 # the protocol's LIG command (see risemode_driver.py), not applied to the image.
 MIN_BRIGHTNESS, MAX_BRIGHTNESS, DEFAULT_BRIGHTNESS = 10, 100, 50
@@ -279,6 +308,7 @@ def load_config():
         "invert": bool(data.get("invert", False)),
         "positions": {o: {k: list(v) for k, v in get_positions(data, o).items()}
                       for o in ORIENTATIONS},
+        "margins": {o: get_margins(data, o) for o in ORIENTATIONS},
         "brightness": get_brightness(data),
         "mangohud_when_active_only": bool(data.get("mangohud_when_active_only", False)),
     }
@@ -1877,7 +1907,12 @@ def render_stats_pil(config=None, boxes=None):
     orientation = config.get("orientation", "vertical")
     if orientation not in ORIENTATIONS:
         orientation = "vertical"
-    canvas_size = CANVAS_SIZES[orientation]
+    full_size = CANVAS_SIZES[orientation]
+    margins = get_margins(config, orientation)
+    # Everything below lays out and draws on just the area inside the
+    # margins; it's pasted onto a black full-size canvas at the end.
+    canvas_size = (full_size[0] - margins["left"] - margins["right"],
+                   full_size[1] - margins["top"] - margins["bottom"])
 
     game_stats = get_game_stats()
     if config.get("mangohud_when_active_only") and not game_stats:
@@ -1921,10 +1956,18 @@ def render_stats_pil(config=None, boxes=None):
               gpu_load, gpu_temp, gpu_vram_used, gpu_power,
               fps, fps_low1, frametime, colors, music,
               get_font_sizes(config, orientation), widgets)
+    ox, oy = margins["left"], margins["top"]
     if boxes is not None:
+        # reported in full-canvas coordinates, which is what the GUI maps
+        # its preview clicks into
         boxes.clear()
-        boxes.update(widgets.boxes())
+        boxes.update({n: (x0 + ox, y0 + oy, x1 + ox, y1 + oy)
+                      for n, (x0, y0, x1, y1) in widgets.boxes().items()})
 
+    if canvas_size != full_size:
+        framed = Image.new("RGB", full_size, (0, 0, 0))
+        framed.paste(img, (ox, oy))
+        img = framed
     return img
 
 

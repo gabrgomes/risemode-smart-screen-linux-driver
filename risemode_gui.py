@@ -308,6 +308,36 @@ class SettingsApp:
         self._brightness_scale.set(self.brightness.get())
         self._brightness_ready = True
 
+        # Margins: black border per side, in px. Stored per orientation like
+        # the font sizes - the boxes show the current orientation's and swap
+        # when it changes (see _sync_margin_vars). Pending until Apply, shown
+        # live in the preview. Same -/+ boxes as Appearance's font sizes.
+        self.margins = {o: dict(config["margins"][o]) for o in pr.ORIENTATIONS}
+        self.margin_vars = {}
+        self._loading_margins = False
+        margin_grid = ttk.Frame(display_frame)
+        margin_grid.pack(fill="x", pady=(6, 0))
+        ttk.Label(margin_grid, text="Margins:", width=11).grid(row=0, column=0, sticky="w")
+        for r, side in enumerate(pr.MARGIN_SIDES):
+            var = tk.StringVar(value=str(self.margins[self.orientation.get()][side]))
+            var.trace_add("write", lambda *_a, k=side: self._on_margin_edit(k))
+            self.margin_vars[side] = var
+            ttk.Label(margin_grid, text=pr.MARGIN_LABELS[side], width=7).grid(
+                row=r, column=1, sticky="w", padx=(6, 0), pady=2)
+            spin = ttk.Frame(margin_grid)
+            spin.grid(row=r, column=2, sticky="w", pady=2)
+            minus_btn = self._step_button(spin, "\u2212", lambda k=side: self._step_margin(k, -1))
+            entry = ttk.Entry(spin, width=5, textvariable=var, justify="center")
+            plus_btn = self._step_button(spin, "+", lambda k=side: self._step_margin(k, +1))
+            for w in (minus_btn, entry, plus_btn):
+                w.pack(side="left", padx=(0, 3) if w is not plus_btn else 0)
+            self.root.update_idletasks()
+            entry.pack_configure(
+                ipady=max(0, (minus_btn.winfo_reqheight() - entry.winfo_reqheight()) // 2))
+            ttk.Label(spin, text="px").pack(side="left", padx=(4, 0))
+            # leaving the box with a half-typed/invalid value snaps it back
+            entry.bind("<FocusOut>", lambda _e: self._sync_margin_vars())
+
         # --- Background ---
         wp_frame = ttk.LabelFrame(controls, text="Background", padding=SECTION_PADDING)
         wp_frame.pack(fill="x", pady=(0, SECTION_GAP))
@@ -430,9 +460,9 @@ class SettingsApp:
                 spin = ttk.Frame(row)
                 spin.pack(side="left", padx=(12, 4))
                 target_h = btn.winfo_reqheight()
-                minus_btn = self._step_button(spin, "\u2212", key, -1)
+                minus_btn = self._step_button(spin, "\u2212", lambda k=key: self._step_font_size(k, -1))
                 entry = ttk.Entry(spin, width=4, textvariable=var, justify="center")
-                plus_btn = self._step_button(spin, "+", key, +1)
+                plus_btn = self._step_button(spin, "+", lambda k=key: self._step_font_size(k, +1))
                 for w in (minus_btn, entry, plus_btn):
                     w.pack(side="left", padx=(0, 3) if w is not plus_btn else 0)
                 self.root.update_idletasks()
@@ -734,30 +764,33 @@ class SettingsApp:
         self.color_mode.set(self._color_mode_by_label[self.color_mode_combo.get()])
         self._sync_color_mode_state()
 
-    def _step_button(self, master, text, role, delta):
-        """A -/+ button that changes a font size by delta px on click, and
-        keeps repeating (after a short delay) while held down."""
+    def _step_button(self, master, text, step):
+        """A -/+ button that calls step() on click, and keeps repeating it
+        (after a short delay) while held down."""
         # plain tk.Button with the color swatches' relief/border so it sits at
         # the same height as they do (ttk buttons pad themselves taller)
         button = tk.Button(master, text=text, width=2, relief="solid", borderwidth=1,
                            pady=0)
         state = {"job": None}
 
-        def step(first=False):
-            current = self.font_sizes[self.orientation.get()][role]
-            new = max(pr.MIN_FONT_SIZE, min(pr.MAX_FONT_SIZE, current + delta))
-            self.font_size_vars[role].set(str(new))
-            state["job"] = self.root.after(400 if first else 60, step)
+        def repeat(first=False):
+            step()
+            state["job"] = self.root.after(400 if first else 60, repeat)
 
         def stop(_event=None):
             if state["job"] is not None:
                 self.root.after_cancel(state["job"])
                 state["job"] = None
 
-        button.bind("<ButtonPress-1>", lambda _e: step(first=True), add="+")
+        button.bind("<ButtonPress-1>", lambda _e: repeat(first=True), add="+")
         button.bind("<ButtonRelease-1>", stop, add="+")
         button.bind("<Leave>", stop, add="+")
         return button
+
+    def _step_font_size(self, role, delta):
+        current = self.font_sizes[self.orientation.get()][role]
+        new = max(pr.MIN_FONT_SIZE, min(pr.MAX_FONT_SIZE, current + delta))
+        self.font_size_vars[role].set(str(new))
 
     def _on_brightness_change(self, raw):
         value = round(float(raw))
@@ -798,9 +831,37 @@ class SettingsApp:
         finally:
             self._loading_font_sizes = False
 
+    def _on_margin_edit(self, side):
+        if self._loading_margins:
+            return
+        try:
+            px = int(self.margin_vars[side].get())
+        except ValueError:
+            return  # mid-typing (empty/partial) - keep the last valid value
+        if px >= 0:
+            o = self.orientation.get()
+            # let get_margins() clamp it the same way the renderer will
+            self.margins[o] = pr.get_margins({"margins": {o: {**self.margins[o], side: px}}}, o)
+
+    def _step_margin(self, side, delta):
+        o = self.orientation.get()
+        self.margins[o] = pr.get_margins(
+            {"margins": {o: {**self.margins[o], side: self.margins[o][side] + delta}}}, o)
+        self._sync_margin_vars()
+
+    def _sync_margin_vars(self):
+        """Puts the current orientation's stored margins into the boxes."""
+        self._loading_margins = True
+        try:
+            for side, var in self.margin_vars.items():
+                var.set(str(self.margins[self.orientation.get()][side]))
+        finally:
+            self._loading_margins = False
+
     def _on_orientation_selected(self, _event=None):
         self.orientation.set(self._orientation_by_label[self.orientation_combo.get()])
         self._sync_font_size_vars()
+        self._sync_margin_vars()
         self._hover = None
         self._apply_layout_mode()  # re-arranges controls/preview and re-fits the preview
 
@@ -841,6 +902,7 @@ class SettingsApp:
             "font_sizes": {o: dict(v) for o, v in self.font_sizes.items()},
             "invert": self.invert.get(),
             "positions": {o: {k: list(v) for k, v in d.items()} for o, d in self.positions.items()},
+            "margins": {o: dict(v) for o, v in self.margins.items()},
             "brightness": self.brightness.get(),
             "mangohud_when_active_only": self.mangohud_when_active_only.get(),
         }
